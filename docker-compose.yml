@@ -1,0 +1,57 @@
+
+services:
+  central:
+    image: postgres:16
+    container_name: restaurant-central
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      POSTGRES_DB: restaurant
+    ports:
+      - "127.0.0.1:5433:5432"
+    command: postgres -c wal_level=logical
+    volumes:
+      - central_data:/var/lib/postgresql/data
+    networks:
+      - restaurant_net
+
+  node1:
+    image: postgres:16
+    container_name: restaurant-node1
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      POSTGRES_DB: restaurant
+    ports:
+      - "127.0.0.1:5434:5432"
+    command: postgres -c wal_level=logical
+    volumes:
+      - node1_data:/var/lib/postgresql/data
+    networks:
+      - restaurant_net
+
+  node2:
+    image: postgres:16
+    container_name: restaurant-node2
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      POSTGRES_DB: restaurant
+    ports:
+      - "127.0.0.1:5435:5432"
+    command: postgres -c wal_level=logical
+    volumes:
+      - node2_data:/var/lib/postgresql/data
+    networks:
+      - restaurant_net
+
+volumes:
+  central_data:
+  node1_data:
+  node2_data:
+
+networks:
+  restaurant_net:
+    driver: bridge
+
+
