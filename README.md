@@ -6,7 +6,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688)
 ![Docker](https://img.shields.io/badge/Docker-2496ED)
 ![Tests](https://img.shields.io/badge/Tests-11%20passed-brightgreen)
-![Status](https://img.shields.io/badge/Stage-t--3-orange)
+![Status](https://img.shields.io/badge/Stage-t--4-green)
 
 ## О проекте
 
@@ -81,11 +81,14 @@ flowchart TD
 - Автоматический расчёт стоимости заказа.
 - Регистрация платежей.
 - Контроль целостности данных.
-- Первоначальная синхронизация справочников через FDW.
+- Первоначальная загрузка справочников через FDW и повторная синхронизация новых записей и цен меню.
 - Логическая репликация заказов и платежей.
 - Консолидированная аналитика продаж.
 - REST API с интерактивной документацией Swagger.
 - Автоматизированное интеграционное тестирование.
+- Воспроизводимая генерация синтетических заказов на двух узлах.
+- Сверка всех полей реплицируемых строк и проверка целостности.
+- Пять аналитических отчётных форм в HTML и CSV.
 
 ## Структура проекта
 
@@ -110,10 +113,20 @@ restaurant-rdb/
 │   ├── 09_catalog_sync.sql
 │   ├── 10_seed_local.sql
 │   ├── 11_publications.sql
-│   └── 12_subscriptions.sql
+│   ├── 12_subscriptions.sql
+│   ├── 13_catalog_sync.sql
+│   ├── 14_reports.sql
+│   ├── 15_validate_data.sql
+│   └── 16_admin_example.sql
+├── scripts/
+│   ├── generate_data.py
+│   ├── verify_replication.py
+│   └── export_reports.py
+├── t4_output/
+│   ├── reports.html
+│   └── report_1.csv – report_5.csv
 ├── tests/
 │   └── test_api.py
-├── docs/
 ├── .env.example
 ├── .gitignore
 ├── docker-compose.yml
@@ -211,7 +224,7 @@ python -m pytest tests -v
 локальные заказы, сводная отчётность,
 валидация данных и запрет изменения закрытого заказа.
 
-## Результаты контрольного сценария
+## Результаты контрольного сценария t-3 (26.11.2026)
 
 | Ресторан | Заказы | Выручка |
 |---|---:|---:|
@@ -222,13 +235,63 @@ python -m pytest tests -v
 Данные получены при ручном тестировании
 и проверке логической репликации.
 
+
+## Задание t-4: синтетические данные и отчётные формы
+
+На ранее инициализированном стенде с настроенными FDW, публикациями и подписками, из корня проекта в PowerShell:
+
+```powershell
+docker compose up -d
+.\.venv\Scripts\Activate.ps1
+python -m scripts.generate_data --batch 1 --orders-per-node 20 --customers 100
+python -m scripts.verify_replication --batch 1 --orders-per-node 20
+python -m scripts.generate_data --batch 2 --orders-per-node 5000
+python -m scripts.verify_replication --batch 2 --orders-per-node 5000
+python -m scripts.export_reports
+Start-Process .\t4_output\reports.html
+```
+
+Команды генерации предназначены для свободных диапазонов идентификаторов. Если партии 1 и 2 уже загружены, повторно генерировать их не нужно: используйте только сверку и экспорт. Для новой партии выберите свободный номер `--batch` и передайте одинаковый объём в оба скрипта. При частичном сбое проверьте состояние обоих узлов перед повторным запуском: транзакции отдельных узлов независимы.
+
+### Фактические результаты от 04.12.2026
+
+| Показатель основной партии | Ресторан № 1 | Ресторан № 2 | Всего |
+|---|---:|---:|---:|
+| Заказы | 5 000 | 5 000 | 10 000 |
+| Позиции заказов | 15 028 | 15 026 | 30 054 |
+| Платежи | 4 473 | 4 505 | 8 978 |
+| Выручка, руб. | 4 541 820 | 4 941 090 | 9 482 910 |
+
+Пробная партия: 40 заказов, 123 позиции и 36 платежей. Обе партии прошли сверку целостности и всех полей таблиц orders, orderitems, payments на локальных узлах и в центре (PASS). Ожидание при проверке основной партии — 0,30 с; это не измерение полной задержки репликации.
+
+Экспорт всех накопленных данных: 10 045 заказов, из них 9 019 оплаченных, выручка 9 525 100 руб.
+
+Отчётные формы: [HTML](t4_output/reports.html), [продажи по ресторанам](t4_output/report_1.csv), [продажи по дням](t4_output/report_2.csv), [популярность блюд](t4_output/report_3.csv), [способы оплаты](t4_output/report_4.csv), [состояние заказов](t4_output/report_5.csv).
+
+### Административный сценарий
+
+После генерации:
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Get-Content -Raw -Encoding UTF8 sql/16_admin_example.sql | docker exec -i restaurant-central psql -U postgres -d restaurant -v ON_ERROR_STOP=1
+Get-Content -Raw -Encoding UTF8 sql/13_catalog_sync.sql | docker exec -i restaurant-node1 psql -U postgres -d restaurant -v ON_ERROR_STOP=1 -v restaurant_id=1
+Get-Content -Raw -Encoding UTF8 sql/13_catalog_sync.sql | docker exec -i restaurant-node2 psql -U postgres -d restaurant -v ON_ERROR_STOP=1 -v restaurant_id=2
+foreach ($node in @("restaurant-central", "restaurant-node1", "restaurant-node2")) {
+    docker exec $node psql -U postgres -d restaurant -c "SELECT menu_id,dish_id,price FROM menuitems WHERE dish_id=4000001 ORDER BY menu_id;"
+}
+```
+
+Подтверждённый результат: в центре меню 101 — 320 руб., меню 201 — 310 руб.; на первом ресторане — 320 руб., на втором — 310 руб. Сохраняется фрагментация меню; цены ранее оформленных заказов хранятся в price_at_order. Синхронизация справочников через FDW отличается от логической репликации продаж в центр.
+
+
 ## Этапы разработки
 
 - [x] t-0 — Презентация проекта
 - [x] t-1 — Постановка задачи
 - [x] t-2 — Проектирование и развёртывание БД
 - [x] t-3 — Разработка и тестирование Backend API
-- [ ] t-4 — Генерация синтетических данных
+- [x] t-4 — Подготовка синтетических данных и скриптов инициализации БД (технически выполнено)
 - [ ] t-5 — Разработка серверной части
 - [ ] t-6 — Разработка клиентской части
 - [ ] t-7 — Итоговое тестирование и отчёт
@@ -238,14 +301,14 @@ python -m pytest tests -v
 - Учебный локальный стенд.
 - Авторизация пользователей пока не реализована.
 - Полноценный клиентский интерфейс не реализован.
-- Периодическое обновление справочников не настроено.
+- Повторная синхронизация новых справочных записей и цен меню выполняется вручную; расписание и полный инкрементальный обмен справочниками не настроены.
 - Бонусная подсистема не входит в реализованное API.
 - Чистое развёртывание после параметризации секретов
   требует дополнительной проверки.
 
 ## Документация
 
-Отчёт по заданию t-3 размещается в каталоге docs/.
+Отчёты по заданиям хранятся отдельно в папке бригады на Google Drive. В репозитории размещаются исходные файлы и результаты экспорта t-4.
 
 ## Безопасность
 
